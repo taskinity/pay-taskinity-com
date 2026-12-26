@@ -1,0 +1,31 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up PHP 8.4
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          coverage: none
+          tools: none
+      - name: Lint PHP files
+        run: |
+          find app tests -name '*.php' -print0 | sort -z | xargs -0 -n1 php -l
+      - name: Run channel tests
+        run: |
+          php tests/test_channel.php
+      - name: Validate SSOT JSON syntax
+        run: |
+          python3 -m json.tool ssot/project.ssot.json >/dev/null
