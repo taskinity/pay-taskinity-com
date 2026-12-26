@@ -20,7 +20,8 @@ function assertCh(bool $cond, string $msg): void
     }
 }
 
-$routerRepo = '/home/tom/github/prototypowanie/api-prototypowanie-pl';
+$routerRepo = getenv('ROUTER_REPO') ?: '/home/tom/github/prototypowanie/api-prototypowanie-pl';
+$hasRouterRepo = is_dir($routerRepo . '/app/lib') && is_dir($routerRepo . '/app/public');
 $tmp = sys_get_temp_dir() . '/pay-taskinity-com-test-' . bin2hex(random_bytes(4));
 mkdir($tmp, 0700, true);
 
@@ -77,10 +78,13 @@ try {
         'allow_loopback' => true,
     ], true) . ";\n");
 
-    $pidR = (int)trim((string)shell_exec(sprintf(
-        'PROTOTYPOWANIE_ROUTER_LIB_DIR=%s PROTOTYPOWANIE_PAY_API_CONFIG=%s PROTOTYPOWANIE_PAY_API_DB=%s php -S 127.0.0.1:%d -t %s >/dev/null 2>&1 & echo $!',
-        escapeshellarg($routerRepo . '/app/lib'), escapeshellarg($routerCfgFile), escapeshellarg($routerDbFile), $routerPort, escapeshellarg($routerRepo . '/app/public')
-    )));
+    $pidR = 0;
+    if ($hasRouterRepo) {
+        $pidR = (int)trim((string)shell_exec(sprintf(
+            'PROTOTYPOWANIE_ROUTER_LIB_DIR=%s PROTOTYPOWANIE_PAY_API_CONFIG=%s PROTOTYPOWANIE_PAY_API_DB=%s php -S 127.0.0.1:%d -t %s >/dev/null 2>&1 & echo $!',
+            escapeshellarg($routerRepo . '/app/lib'), escapeshellarg($routerCfgFile), escapeshellarg($routerDbFile), $routerPort, escapeshellarg($routerRepo . '/app/public')
+        )));
+    }
     $pidC = (int)trim((string)shell_exec(sprintf(
         'PAY_CHANNEL_LIB_DIR=%s PAY_CHANNEL_CONFIG=%s PAY_CHANNEL_DB=%s PAY_CHANNEL_ALLOW_LOOPBACK=1 php -S 127.0.0.1:%d -t %s >/dev/null 2>&1 & echo $!',
         escapeshellarg(dirname(__DIR__) . '/app/lib'), escapeshellarg($chCfgFile), escapeshellarg($chDbFile), $chPort, escapeshellarg(dirname(__DIR__) . '/app/public')
@@ -90,14 +94,20 @@ try {
         $ready = false;
         for ($i = 0; $i < 30; $i++) {
             usleep(100000);
-            $hr = @file_get_contents("http://127.0.0.1:{$routerPort}/api.php?op=healthz");
             $hc = @file_get_contents("http://127.0.0.1:{$chPort}/api.php?op=healthz");
-            if (is_string($hr) && str_contains($hr, 'api-prototypowanie-pl') && is_string($hc) && str_contains($hc, ChannelConfig::CHANNEL_ID)) {
+            $chOk = is_string($hc) && str_contains($hc, ChannelConfig::CHANNEL_ID);
+            if ($hasRouterRepo) {
+                $hr = @file_get_contents("http://127.0.0.1:{$routerPort}/api.php?op=healthz");
+                if (is_string($hr) && str_contains($hr, 'api-prototypowanie-pl') && $chOk) {
+                    $ready = true;
+                    break;
+                }
+            } elseif ($chOk) {
                 $ready = true;
                 break;
             }
         }
-        assertCh($ready, 'router and channel servers started');
+        assertCh($ready, $hasRouterRepo ? 'router and channel servers started' : 'channel server started');
 
         $ctx401 = stream_context_create(['http' => ['ignore_errors' => true, 'follow_location' => 0]]);
         @file_get_contents("http://127.0.0.1:{$chPort}/", false, $ctx401);
@@ -126,28 +136,32 @@ try {
         putenv("PAY_CHANNEL_DB={$chDbFile}");
         $loadedCfg = ChannelConfig::load();
         $plans = ChannelConfig::plans();
-        $routed = ChannelRouterClient::resolveAndCreateIntent($loadedCfg, [
-            'external_order_id' => 'ch_test_001',
-            'mode' => $plans[0]['mode'],
-            'billing_interval' => $plans[0]['interval'],
-            'plan_id' => $plans[0]['id'],
-            'plan_name' => $plans[0]['name'],
-            'currency' => $plans[0]['currency'],
-            'amount_minor' => (int)$plans[0]['net_minor'],
-            'vat_minor' => (int)round(((int)$plans[0]['net_minor']) * 0.23),
-            'gross_minor' => (int)$plans[0]['net_minor'] + (int)round(((int)$plans[0]['net_minor']) * 0.23),
-            'buyer_email' => 'customer@example.pl',
-            'buyer_country' => 'PL',
-        ]);
-        assertCh($routed['routing_source'] === 'api.prototypowanie.pl' && !empty($routed['intent']['id']), 'channel routed intent to api.prototypowanie.pl');
+        if ($hasRouterRepo) {
+            $routed = ChannelRouterClient::resolveAndCreateIntent($loadedCfg, [
+                'external_order_id' => 'ch_test_001',
+                'mode' => $plans[0]['mode'],
+                'billing_interval' => $plans[0]['interval'],
+                'plan_id' => $plans[0]['id'],
+                'plan_name' => $plans[0]['name'],
+                'currency' => $plans[0]['currency'],
+                'amount_minor' => (int)$plans[0]['net_minor'],
+                'vat_minor' => (int)round(((int)$plans[0]['net_minor']) * 0.23),
+                'gross_minor' => (int)$plans[0]['net_minor'] + (int)round(((int)$plans[0]['net_minor']) * 0.23),
+                'buyer_email' => 'customer@example.pl',
+                'buyer_country' => 'PL',
+            ]);
+            assertCh($routed['routing_source'] === 'api.prototypowanie.pl' && !empty($routed['intent']['id']), 'channel routed intent to api.prototypowanie.pl');
 
-        $badNipErr = 0;
-        try {
-            ChannelRouterClient::lookupCompany($loadedCfg, '1234567890', 'PL');
-        } catch (\RuntimeException $e) {
-            $badNipErr = $e->getCode();
+            $badNipErr = 0;
+            try {
+                ChannelRouterClient::lookupCompany($loadedCfg, '1234567890', 'PL');
+            } catch (\RuntimeException $e) {
+                $badNipErr = $e->getCode();
+            }
+            assertCh($badNipErr === 422, 'invalid NIP rejected with 422 from central router');
+        } else {
+            echo "SKIP: live api.prototypowanie.pl router integration (ROUTER_REPO not present)\n";
         }
-        assertCh($badNipErr === 422, 'invalid NIP rejected with 422 from central router');
 
         $mockDir = $tmp . '/mock-offers';
         mkdir($mockDir, 0700, true);
